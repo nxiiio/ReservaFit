@@ -1,41 +1,55 @@
-# Runs the whole stack: MySQL, RabbitMQ, the backend microservices behind the gateway, and the
-# SPA behind nginx.
+# Runs the whole stack: MySQL, RabbitMQ, 3-node Kafka KRaft + UI, backend microservices behind
+# the gateway, and the SPA behind nginx.
 #
 #   docker compose up --build                 everything
-#   docker compose up -d mysql rabbitmq       only the infrastructure, to run the services with ./mvnw
+#   docker compose up -d mysql rabbitmq       only database & RabbitMQ for local ./mvnw runs
 #
 # Configuration comes from the .env file next to this one (copy .env.example).
-# The frontend is published on 5173 on purpose: that is the SPA redirect URI
-# registered in Azure, so the Docker stack needs no changes there.
-# Only the gateway (8080), MySQL (3306), RabbitMQ (5672, panel on 15672), Kafka (19092-19094)
-# and Kafka UI (8090) are published; the services talk to each other over the compose network by service name.
+# Published ports: frontend (5173, registered in Azure), gateway (8080), MySQL (3306),
+# RabbitMQ (5672 / panel 15672) and Kafka UI (8090). Services talk over the compose network.
 name: reservafit
 
 x-kafka-env: &kafka-env
   KAFKA_PROCESS_ROLES: broker,controller
-  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
   KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
   KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
   KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+  KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
   CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
-  KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+  KAFKA_LOG_DIRS: /var/lib/kafka/data
   KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
-  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
-  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
   KAFKA_DEFAULT_REPLICATION_FACTOR: 3
   KAFKA_MIN_INSYNC_REPLICAS: 2
   KAFKA_NUM_PARTITIONS: 3
-  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-  KAFKA_HEAP_OPTS: "-Xms256m -Xmx384m"
+  KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+  KAFKA_CONTROLLER_QUORUM_ELECTION_TIMEOUT_MS: 5000
+  KAFKA_CONTROLLER_QUORUM_FETCH_TIMEOUT_MS: 10000
+  KAFKA_INITIAL_BROKER_REGISTRATION_TIMEOUT_MS: 180000
+
+x-kafka-node: &kafka-node
+  image: apache/kafka:3.9.0
+  healthcheck:
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:9092 >/dev/null 2>&1"]
+    interval: 10s
+    timeout: 5s
+    start_period: 20s
+    retries: 12
+
+x-java-healthcheck: &java-healthcheck
+  interval: 10s
+  timeout: 5s
+  start_period: 120s
+  retries: 6
 
 x-backend-service: &backend-service
   environment: &backend-env
     DB_HOST: mysql
     RABBITMQ_HOST: rabbitmq
+    KAFKA_BOOTSTRAP_SERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
     AZURE_API_TENANT_ID: ${AZURE_API_TENANT_ID:-9188040d-6c67-4c5b-b112-36a304b66dad}
     AZURE_API_CLIENT_ID: ${AZURE_API_CLIENT_ID:-f4a5103b-ae57-406d-85e1-eee64edbc4ac}
     CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:${FRONTEND_PORT:-5173}}
-    SPRING_OUTPUT_ANSI_ENABLED: never
   depends_on:
     mysql:
       condition: service_healthy
@@ -53,11 +67,8 @@ services:
     ports:
       - "3306:3306"
     volumes:
-      # Keeps the data between restarts; docker compose down -v deletes it
       - mysql-data:/var/lib/mysql
     healthcheck:
-      # TCP on purpose: on first init the entrypoint runs a temporary socket-only server,
-      # so a socket ping ("-h localhost") reports healthy before port 3306 is open
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--protocol=tcp", "-uroot", "-proot"]
       interval: 5s
       timeout: 5s
@@ -69,10 +80,9 @@ services:
       RABBITMQ_DEFAULT_USER: reservafit
       RABBITMQ_DEFAULT_PASS: reservafit
     ports:
-      - "5672:5672"     # used by the services
-      - "15672:15672"   # web panel: http://localhost:15672 (reservafit / reservafit)
+      - "5672:5672"
+      - "15672:15672"   # http://localhost:15672 (reservafit / reservafit)
     volumes:
-      # Keeps queued messages (and the dead letter queues) between restarts
       - rabbitmq-data:/var/lib/rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
@@ -81,58 +91,31 @@ services:
       retries: 10
 
   kafka-1:
-    image: apache/kafka:3.9.0
+    <<: *kafka-node
     environment:
       <<: *kafka-env
       KAFKA_NODE_ID: 1
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:9092,EXTERNAL://localhost:19092
-    ports:
-      - "19092:9094"
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:9092
     volumes:
-      - kafka-1-data:/tmp/kraft-combined-logs
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:9092 >/dev/null 2>&1"]
-      interval: 10s
-      timeout: 5s
-      start_period: 20s
-      retries: 12
+      - kafka-1-data:/var/lib/kafka/data
 
   kafka-2:
-    image: apache/kafka:3.9.0
+    <<: *kafka-node
     environment:
       <<: *kafka-env
       KAFKA_NODE_ID: 2
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9092,EXTERNAL://localhost:19093
-    ports:
-      - "19093:9094"
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9092
     volumes:
-      - kafka-2-data:/tmp/kraft-combined-logs
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:9092 >/dev/null 2>&1"]
-      interval: 10s
-      timeout: 5s
-      start_period: 20s
-      retries: 12
+      - kafka-2-data:/var/lib/kafka/data
 
   kafka-3:
-    image: apache/kafka:3.9.0
+    <<: *kafka-node
     environment:
       <<: *kafka-env
       KAFKA_NODE_ID: 3
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9092,EXTERNAL://localhost:19094
-    ports:
-      - "19094:9094"
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9092
     volumes:
-      - kafka-3-data:/tmp/kraft-combined-logs
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:9092 >/dev/null 2>&1"]
-      interval: 10s
-      timeout: 5s
-      start_period: 20s
-      retries: 12
+      - kafka-3-data:/var/lib/kafka/data
 
   kafka-init:
     image: apache/kafka:3.9.0
@@ -147,11 +130,8 @@ services:
     command:
       - |
         set -e
-        BOOTSTRAP="kafka-1:9092,kafka-2:9092,kafka-3:9092"
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists --topic usuarios.eventos --partitions 3 --replication-factor 3 --config min.insync.replicas=2
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists --topic reservas.auditoria --partitions 3 --replication-factor 3 --config min.insync.replicas=2
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$$BOOTSTRAP" --describe --topic usuarios.eventos
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$$BOOTSTRAP" --describe --topic reservas.auditoria
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:9092,kafka-2:9092,kafka-3:9092 --create --if-not-exists --topic usuarios.eventos --partitions 3 --replication-factor 3 --config min.insync.replicas=2
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:9092,kafka-2:9092,kafka-3:9092 --create --if-not-exists --topic reservas.auditoria --partitions 3 --replication-factor 3 --config min.insync.replicas=2
     restart: "no"
 
   kafka-ui:
@@ -161,15 +141,8 @@ services:
     environment:
       KAFKA_CLUSTERS_0_NAME: reservafit-kraft
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
-      DYNAMIC_CONFIG_ENABLED: "true"
       JAVA_OPTS: "-Xms128m -Xmx256m"
     depends_on:
-      kafka-1:
-        condition: service_healthy
-      kafka-2:
-        condition: service_healthy
-      kafka-3:
-        condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
 
@@ -179,17 +152,15 @@ services:
       context: ./ReservaFit-Backend
       args:
         MODULE: ms-usuarios
-    # Does not use RabbitMQ, so it only waits for MySQL
     depends_on:
       mysql:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
     healthcheck:
+      <<: *java-healthcheck
       # Every endpoint needs a token, so any HTTP answer (a 401) means it is serving
       test: ["CMD-SHELL", "curl -s -o /dev/null http://127.0.0.1:8081/api/usuarios/me"]
-      interval: 10s
-      timeout: 5s
-      start_period: 120s
-      retries: 6
 
   ms-gimnasios:
     <<: *backend-service
@@ -198,12 +169,8 @@ services:
       args:
         MODULE: ms-gimnasios
     healthcheck:
-      # Public and hits the database, so a 200 means the service is serving
+      <<: *java-healthcheck
       test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:8082/api/gimnasios"]
-      interval: 10s
-      timeout: 5s
-      start_period: 120s
-      retries: 6
 
   ms-reservas:
     <<: *backend-service
@@ -213,11 +180,7 @@ services:
         MODULE: ms-reservas
     environment:
       <<: *backend-env
-      # Asks ms-gimnasios for the schedules over HTTP
       GIMNASIOS_URL: http://ms-gimnasios:8082
-    # Needs ms-gimnasios to answer, and publishes the bookings into the queues that
-    # ms-gimnasios and ms-notificaciones create, so it starts after both.
-    # (depends_on replaces the shared one, so it repeats it.)
     depends_on:
       mysql:
         condition: service_healthy
@@ -228,12 +191,8 @@ services:
       ms-notificaciones:
         condition: service_healthy
     healthcheck:
-      # Every endpoint but availability needs a token, so any HTTP answer means it is serving
+      <<: *java-healthcheck
       test: ["CMD-SHELL", "curl -s -o /dev/null http://127.0.0.1:8083/api/reservas/mias"]
-      interval: 10s
-      timeout: 5s
-      start_period: 120s
-      retries: 6
 
   ms-notificaciones:
     <<: *backend-service
@@ -241,13 +200,16 @@ services:
       context: ./ReservaFit-Backend
       args:
         MODULE: ms-notificaciones
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
     healthcheck:
-      # Every endpoint needs a token, so any HTTP answer (a 401) means it is serving
+      <<: *java-healthcheck
       test: ["CMD-SHELL", "curl -s -o /dev/null http://127.0.0.1:8084/api/notificaciones"]
-      interval: 10s
-      timeout: 5s
-      start_period: 120s
-      retries: 6
 
   api-gateway:
     build:
@@ -260,16 +222,11 @@ services:
       RESERVAS_URL: http://ms-reservas:8083
       NOTIFICACIONES_URL: http://ms-notificaciones:8084
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:${FRONTEND_PORT:-5173}}
-      SPRING_OUTPUT_ANSI_ENABLED: never
     ports:
       - "${BACKEND_PORT:-8080}:8080"
     healthcheck:
-      # Goes through to ms-gimnasios, so a 200 means requests are being routed
+      <<: *java-healthcheck
       test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:8080/api/gimnasios"]
-      interval: 10s
-      timeout: 5s
-      start_period: 120s
-      retries: 6
     depends_on:
       ms-usuarios:
         condition: service_healthy
@@ -283,9 +240,6 @@ services:
   frontend:
     build:
       context: .
-      # VITE_* are inlined into the bundle at build time: changing them needs --build.
-      # Not marked required here so `docker compose up -d mysql` works without a .env;
-      # the frontend Dockerfile fails the build if the required ones are empty.
       args:
         VITE_AZURE_CLIENT_ID: ${VITE_AZURE_CLIENT_ID:-}
         VITE_AZURE_REDIRECT_URI: ${VITE_AZURE_REDIRECT_URI:-http://localhost:${FRONTEND_PORT:-5173}}

@@ -15,6 +15,11 @@ spring:
     hibernate:
       # Creates/updates only the tables of this service's entities
       ddl-auto: update
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: ms-notificaciones-group
+      auto-offset-reset: earliest
   # RabbitMQ (this service consumes the bookings to notify the users). Defaults match compose.yaml.
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}

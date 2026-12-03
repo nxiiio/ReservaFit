@@ -40,8 +40,9 @@ public class Notificacion {
     @Column(name = "usuario_oid", length = 36, nullable = false)
     private String usuarioOid;
 
-    // ms-reservas' booking id (plain id, no relation: bookings live in another service)
-    @Column(name = "reserva_id", nullable = false)
+    // ms-reservas' booking id (plain id, no relation: bookings live in another service;
+    // null when the notification comes from a user event in Kafka)
+    @Column(name = "reserva_id", nullable = true)
     private Long reservaId;
 
     @Enumerated(EnumType.STRING)

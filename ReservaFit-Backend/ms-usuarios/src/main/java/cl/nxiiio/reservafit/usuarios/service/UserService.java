@@ -9,6 +9,8 @@ import org.springframework.stereotype.Service;
 import cl.nxiiio.reservafit.usuarios.dto.CompleteProfileRequest;
 import cl.nxiiio.reservafit.usuarios.exception.RutAlreadyRegisteredException;
 import cl.nxiiio.reservafit.usuarios.exception.UserNotFoundException;
+import cl.nxiiio.reservafit.usuarios.messaging.UserEvent;
+import cl.nxiiio.reservafit.usuarios.messaging.UserEventProducer;
 import cl.nxiiio.reservafit.usuarios.model.Usuario;
 import cl.nxiiio.reservafit.usuarios.repository.UserRepository;
 import lombok.AllArgsConstructor;
@@ -27,6 +29,7 @@ public class UserService {
     }
 
     private final UserRepository repository;
+    private final UserEventProducer userEventProducer;
 
     // Not @Transactional on purpose: saveAndFlush runs in its own transaction, so a
     // unique-constraint violation from a concurrent first login leaves us free to re-read.
@@ -45,7 +48,9 @@ public class UserService {
         user.setEmail(jwt.getClaimAsString("preferred_username"));
 
         try {
-            return new RegistrationResult(repository.saveAndFlush(user), true);
+            Usuario saved = repository.saveAndFlush(user);
+            userEventProducer.publish(UserEvent.of(UserEvent.USUARIO_REGISTRADO, saved));
+            return new RegistrationResult(saved, true);
         } catch (DataIntegrityViolationException e) {
             Usuario existing = repository.findByMicrosoftOid(oid).orElseThrow(() -> e);
             return new RegistrationResult(existing, false);
@@ -66,7 +71,9 @@ public class UserService {
         user.setFechaExpTarjeta(request.getCardExpiry());
 
         try {
-            return repository.saveAndFlush(user);
+            Usuario saved = repository.saveAndFlush(user);
+            userEventProducer.publish(UserEvent.of(UserEvent.PERFIL_COMPLETADO, saved));
+            return saved;
         } catch (DataIntegrityViolationException e) {
             throw new RutAlreadyRegisteredException();
         }

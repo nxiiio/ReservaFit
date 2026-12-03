@@ -23,6 +23,12 @@
 			<artifactId>spring-boot-starter-validation</artifactId>
 		</dependency>
 
+		<!-- Apache Kafka -->
+		<dependency>
+			<groupId>org.springframework.kafka</groupId>
+			<artifactId>spring-kafka</artifactId>
+		</dependency>
+
 		<!-- Auth: same dependencies as the original monolith -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

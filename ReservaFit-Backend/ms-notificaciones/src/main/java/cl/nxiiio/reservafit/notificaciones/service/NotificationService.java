@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 import cl.nxiiio.reservafit.notificaciones.dto.NotificationResponse;
 import cl.nxiiio.reservafit.notificaciones.exception.NotificationNotFoundException;
 import cl.nxiiio.reservafit.notificaciones.messaging.BookingEvent;
+import cl.nxiiio.reservafit.notificaciones.messaging.UserEvent;
 import cl.nxiiio.reservafit.notificaciones.model.Notificacion;
 import cl.nxiiio.reservafit.notificaciones.model.TipoNotificacion;
 import cl.nxiiio.reservafit.notificaciones.repository.NotificationRepository;
@@ -63,6 +64,43 @@ public class NotificationService {
         repository.save(notification);
 
         log.info("Notification saved: booking={} type={} user={}", event.getBookingId(), type, event.getUserOid());
+    }
+
+    // Crea notificaciones de bienvenida o perfil completado a partir de eventos en Kafka
+    @Transactional
+    public void createFromUserEvent(UserEvent event) {
+        if (event.getUserOid() == null || event.getEventType() == null) {
+            log.warn("Evento de usuario incompleto recibido desde Kafka, se omite");
+            return;
+        }
+
+        TipoNotificacion type = TipoNotificacion.valueOf(event.getEventType());
+        if (repository.existsByUsuarioOidAndTipo(event.getUserOid(), type)) {
+            log.info("Notificación de usuario ya existe, se omite: user={} type={}", event.getUserOid(), type);
+            return;
+        }
+
+        String displayName = (event.getName() != null && !event.getName().isBlank())
+                ? event.getName()
+                : "deportista";
+
+        String message = switch (type) {
+            case USUARIO_REGISTRADO ->
+                "¡Bienvenido a ReservaFit, " + displayName + "! Ya puedes explorar gimnasios y reservar tu horario.";
+            case PERFIL_COMPLETADO ->
+                "Tu perfil está completo. Ya puedes realizar reservas en ReservaFit.";
+            default -> throw new IllegalArgumentException("Tipo de evento de usuario no soportado: " + type);
+        };
+
+        Notificacion notification = new Notificacion();
+        notification.setUsuarioOid(event.getUserOid());
+        notification.setReservaId(null);
+        notification.setTipo(type);
+        notification.setMensaje(message);
+        notification.setLeida(false);
+        repository.save(notification);
+
+        log.info("Notificación de usuario guardada desde Kafka: type={} user={}", type, event.getUserOid());
     }
 
     @Transactional(readOnly = true)

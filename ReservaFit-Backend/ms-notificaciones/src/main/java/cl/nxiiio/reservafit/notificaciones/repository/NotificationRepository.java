@@ -19,4 +19,6 @@ public interface NotificationRepository extends JpaRepository<Notificacion, Long
     Optional<Notificacion> findByIdAndUsuarioOid(Long id, String usuarioOid);
 
     boolean existsByReservaIdAndTipo(Long reservaId, TipoNotificacion tipo);
+
+    boolean existsByUsuarioOidAndTipo(String usuarioOid, TipoNotificacion tipo);
 }
